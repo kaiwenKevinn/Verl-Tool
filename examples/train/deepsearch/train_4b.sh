@@ -1,11 +1,14 @@
 set -x
+export SERPER_API_KEY="93843167805d528e40bcf47830c7fc2a30cdf813"
+export WANDB_API_KEY="bfee760e4e267073a9eeadca3169b8bc2b2cacbe"
+
 dataset_name=deepsearch # or math_torl_offical to use torl training data
 train_data=$(pwd)/data/${dataset_name}/hard_search_1k.parquet
 val_data=[$(pwd)/data/${dataset_name}/gaia_test.parquet,\
 $(pwd)/data/${dataset_name}/hle_test.parquet]
-model_name=Qwen/Qwen3-4B
+model_name=/mnt/data1/kwchen/hugging_face_model/Qwen/Qwen3-4B/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c
 rl_alg=grpo # gae(ppo) or grpo, if grpo, then better set n>1 otherwise the group norm can not be effective
-n_gpus_per_node=8
+n_gpus_per_node=4
 n_nodes=1
 n=16
 batch_size=128
@@ -54,6 +57,14 @@ action_stop_tokens_file="$(pwd)$(mktemp)"
 mkdir -p $(dirname $action_stop_tokens_file)
 echo -e -n "$action_stop_tokens" | tee $action_stop_tokens_file
 echo "action_stop_tokens_file=$action_stop_tokens_file"
+
+SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+PROJECT_DIR=$( realpath "$SCRIPT_DIR/../../.." )
+
+export PYTHONPATH=$PYTHONPATH:$PROJECT_DIR:$PROJECT_DIR/verl/verl
+
+export CUDA_DEVICE_MAX_CONNECTIONS=1
+export OMP_NUM_THREADS=8
 
 host=$(hostname -i | awk '{print $1}')
 port=$(shuf -i 30000-31000 -n 1)
