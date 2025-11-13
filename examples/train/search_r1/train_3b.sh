@@ -4,9 +4,10 @@
 # This script demonstrates how to train an LLM to use search capabilities
 
 set -x
-model_name="Qwen/Qwen2.5-3B"
+model_name="/root/hugging_face_model/Qwen/Qwen2.5-3B-Instruct/models--Qwen--Qwen2.5-3B-Instruct/models--Qwen--Qwen2.5-3B-Instruct/snapshots/aa8e72537993ba99e69dfaafa59ed015b17504d1"
 train_data="./data/search_r1/training_data/train.parquet"
 val_data="./data/search_r1/training_data/test.parquet"
+export WANDB_API_KEY="bfee760e4e267073a9eeadca3169b8bc2b2cacbe"
 
 rl_alg=grpo # gae(ppo) or grpo, if grpo, then better set n>1 otherwise the group norm can not be effective
 n_gpus_per_node=4
