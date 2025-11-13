@@ -4,18 +4,18 @@
 # This script demonstrates how to train an LLM to use search capabilities
 
 set -x
-model_name="Qwen/Qwen2.5-3B"
-train_data="./data/search_r1/training_data/train.parquet"
-val_data="./data/search_r1/training_data/test.parquet"
-
+model_name="/mnt/data1/kwchen/hugging_face_model/Qwen/Qwen2.5-3B-Instruct/models--Qwen--Qwen2.5-3B-Instruct/models--Qwen--Qwen2.5-3B-Instruct/snapshots/aa8e72537993ba99e69dfaafa59ed015b17504d1"
+train_data="/mnt/data1/kwchen/data/searchR1_processed_direct/train.parquet"
+val_data="/mnt/data1/kwchen/data/searchR1_processed_direct/test.parquet"
+export WANDB_API_KEY="bfee760e4e267073a9eeadca3169b8bc2b2cacbe"
 rl_alg=grpo # gae(ppo) or grpo, if grpo, then better set n>1 otherwise the group norm can not be effective
 n_gpus_per_node=4
 n_nodes=1
-n=16
+n=5
 total_epochs=15
 total_training_steps=1005
 batch_size=512
-ppo_mini_batch_size=64
+ppo_mini_batch_size=256
 max_prompt_length=4096
 max_action_length=2048
 max_response_length=4096
@@ -35,14 +35,14 @@ reward_manager=search_r1_qa_em
 ppo_micro_batch_size_per_gpu=1
 log_prob_micro_batch_size_per_gpu=8
 tensor_model_parallel_size=1
-gpu_memory_utilization=0.6 # higher gpu_memory_utilization will likely cause the vllm to OOM and get stuck, so set it to a lower value like 0.4 or 0.5
+gpu_memory_utilization=0.7 # higher gpu_memory_utilization will likely cause the vllm to OOM and get stuck, so set it to a lower value like 0.4 or 0.5
 do_offload=True # control actor's fsdp.[param|optimizer]_offload and actor_rollout_ref.rollout.fsdp.[param|optimizer]_offload; if gpu_memory_utilization is set to > 0.6, then do_offload should be set to True otherwise it will cause OOM
 use_dynamic_bsz=True # faster
 ulysses_sequence_parallel_size=1 # set to 1 for normal verl behavior, otherwise it will cause OOM
 fsdp_size=-1
 additional_eos_token_ids=[151645] # <|im_end|> token id
 mask_observations=True # mask observations for kl loss and gradient descent
-enable_mtrl=False # enable multi-turn training
+enable_mtrl=True # enable multi-turn training
 model_pretty_name=$(echo $model_name | tr '/' '_' | tr '[:upper:]' '[:lower:]')
 run_name_postfix="debug"
 if [ "$enable_agent" = "True" ]; then
@@ -61,12 +61,18 @@ mkdir -p $(dirname $action_stop_tokens_file)
 echo -e -n "$action_stop_tokens" | tee $action_stop_tokens_file
 echo "action_stop_tokens_file=$action_stop_tokens_file"
 
-file_path=./data/search_r1/retriever_index
+# Set a new cache directory for huggingface datasets on a larger disk
+export HF_DATASETS_CACHE="/mnt/data1/kwchen/.cache/huggingface/datasets"
+mkdir -p $HF_DATASETS_CACHE
+export HF_ENDPOINT="https://hf-mirror.com"
+
+file_path=/mnt/data1/kwchen/verl_search/search_data
 index_file=$file_path/e5_Flat.index
 corpus_file=$file_path/wiki-18.jsonl
 retriever_name=e5
 retriever_path=intfloat/e5-base-v2
-/home/aiops/jiangdf/miniconda3/envs/search/bin/python ./verl_tool/servers/tools/utils/retrieval_server.py \
+# /home/aiops/jiangdf/miniconda3/envs/search/bin/python ./verl_tool/servers/tools/utils/retrieval_server.py \
+/home/kwchen/anaconda3/envs/search-retriever/bin/python ./verl_tool/servers/tools/utils/retrieval_server.py \
     --index_path $index_file \
     --corpus_path $corpus_file \
     --topk 3 \
