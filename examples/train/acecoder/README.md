@@ -21,5 +21,5 @@ bash examples/train/acecoder/train_no_tool.sh
 
 - AceCoder training with tool
 ```bash
-bash examples/train/acecoder/train_with_tool.sh
+bash examples/train/acecoder/train_with_tool.sh > logs/acecoder_tool_debug.log 2>&1 &
 ```

@@ -142,8 +142,12 @@ PYTHONUNBUFFERED=1 python3 -m verl_tool.trainer.main_ppo \
     +trainer.remove_previous_ckpt_in_save=True \
     trainer.save_freq=10 \
     trainer.test_freq=10 \
-    trainer.total_epochs=10
+    trainer.total_epochs=10 
+
 
 
 pkill -P -9 $server_pid
 kill -9 $kill $server_pid
+
+    # trainer.validation_data_dir=/mnt/data1/kwchen/verl-tool/examples/train/deepsearch/logs/validation_data_dir/$(date +'%Y-%m-%d-%H-%M') \
+    # trainer.rollout_data_dir=/mnt/data1/kwchen/verl-tool/examples/train/deepsearch/logs/rollout_data_dir/$(date +'%Y-%m-%d-%H-%M') 

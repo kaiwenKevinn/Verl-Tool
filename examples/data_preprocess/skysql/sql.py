@@ -156,7 +156,7 @@ def main(
         "train": train_dataset,
         "test": test_dataset
     })
-    all_dataset.push_to_hub("VerlTool/SkyRL-SQL-Reproduction")
+    # all_dataset.push_to_hub("VerlTool/SkyRL-SQL-Reproduction")
     print(f"Processed datasets saved to {save_path}")
     with open(save_path / "train.json", "w") as f:
         json.dump([x for x in train_dataset], f, indent=4, ensure_ascii=False)

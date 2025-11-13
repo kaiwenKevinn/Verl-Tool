@@ -67,7 +67,7 @@ class GoogleSearchEngine:
         location: str = "us",
         language: str = "en",
         cache_file: Optional[str] = None,
-        process_snippets: bool = False,
+        process_snippets: bool = True,
         summ_model_url: str = None,
         summ_model_path: str = None,
         max_doc_len: int = 3000,

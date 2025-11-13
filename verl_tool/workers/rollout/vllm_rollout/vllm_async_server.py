@@ -88,6 +88,8 @@ class VerlToolvLLMHttpServer(vLLMHttpServerBase):
             log_probs = [logprobs[token_ids[i]].logprob for i, logprobs in enumerate(final_res.outputs[0].logprobs)]
         finish_reason = final_res.outputs[0].finish_reason
         stop_reason = final_res.outputs[0].stop_reason
+        if stop_reason is not None:
+            stop_reason = str(stop_reason)
         text = final_res.outputs[0].text
 
         return VerlToolTokenOutput(token_ids=token_ids, log_probs=log_probs, finish_reason=finish_reason, stop_reason=stop_reason, text=text)
