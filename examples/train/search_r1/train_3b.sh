@@ -7,7 +7,6 @@ set -x
 model_name="/mnt/data1/kwchen/hugging_face_model/Qwen/Qwen2.5-3B-Instruct/models--Qwen--Qwen2.5-3B-Instruct/models--Qwen--Qwen2.5-3B-Instruct/snapshots/aa8e72537993ba99e69dfaafa59ed015b17504d1"
 train_data="/mnt/data1/kwchen/data/searchR1_processed_direct/train.parquet"
 val_data="/mnt/data1/kwchen/data/searchR1_processed_direct/test.parquet"
-export WANDB_API_KEY="bfee760e4e267073a9eeadca3169b8bc2b2cacbe"
 rl_alg=grpo # gae(ppo) or grpo, if grpo, then better set n>1 otherwise the group norm can not be effective
 n_gpus_per_node=4
 n_nodes=1
@@ -137,7 +136,7 @@ PYTHONUNBUFFERED=1 python3 -m verl_tool.trainer.main_ppo \
     actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=$log_prob_micro_batch_size_per_gpu \
     actor_rollout_ref.rollout.enforce_eager=False \
     actor_rollout_ref.rollout.free_cache_engine=True \
-    actor_rollout_ref.rollout.name=sglang \
+    actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.gpu_memory_utilization=$gpu_memory_utilization \
     actor_rollout_ref.rollout.temperature=$temperature \
     actor_rollout_ref.rollout.top_p=$top_p \

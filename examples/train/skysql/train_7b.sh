@@ -7,7 +7,6 @@ $(pwd)/data/${dataset_name}/test_spider_test.parquet,\
 $(pwd)/data/${dataset_name}/test_spider_syn.parquet,\
 $(pwd)/data/${dataset_name}/test_spider_realistic.parquet]
 model_name=/mnt/data1/kwchen/hugging_face_model/Qwen/Qwen2.5-Coder-7B-Instruct/models--Qwen--Qwen2.5-Coder-7B-Instruct/snapshots/c03e6d358207e414f1eca0bb1891e29f1db0e242 # should use coder model
-export WANDB_API_KEY="bfee760e4e267073a9eeadca3169b8bc2b2cacbe"
 export HF_ENDPOINT="https://hf-mirror.com"
 rl_alg=grpo # gae(ppo) or grpo, if grpo, then better set n>1 otherwise the group norm can not be effective
 n_gpus_per_node=4

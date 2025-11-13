@@ -4,7 +4,6 @@ train_data=[$(pwd)/data/${dataset_name}/train.parquet]
 val_data=[$(pwd)/data/${dataset_name}/test.parquet]
 
 model_name=/mnt/data1/kwchen/hugging_face_model/Qwen/Qwen2.5-Coder-7B/models--Qwen--Qwen2.5-Coder-7B/snapshots/0396a76181e127dfc13e5c5ec48a8cee09938b02
-export WANDB_API_KEY="bfee760e4e267073a9eeadca3169b8bc2b2cacbe"
 export HF_ENDPOINT="https://hf-mirror.com"
 rl_alg=grpo # gae(ppo) or grpo, if grpo, then better set n>1 otherwise the group norm can not be effective
 n_gpus_per_node=4

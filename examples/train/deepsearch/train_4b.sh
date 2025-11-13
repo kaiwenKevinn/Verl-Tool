@@ -47,7 +47,6 @@ fi
 export VERL_RUN_ID=$run_name
 export NCCL_DEBUG=INFO
 export VLLM_USE_V1=1
-export WANDB_API_KEY="bfee760e4e267073a9eeadca3169b8bc2b2cacbe"
 export HF_ENDPOINT="https://hf-mirror.com"
 rollout_mode='async'
 
