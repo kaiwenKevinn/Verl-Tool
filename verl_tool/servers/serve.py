@@ -8,6 +8,7 @@ import time
 import weakref
 from contextlib import asynccontextmanager
 from typing import Dict, List, Optional, Tuple, Any, Set, Union
+from concurrent.futures import Future
 
 import fire
 import uvicorn
@@ -15,6 +16,69 @@ from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, validator
 import concurrent.futures
+
+# ==================== Proactive Caching (New) ====================
+from sentence_transformers import SentenceTransformer
+
+# In-memory cache for pre-executed tool call results
+# Key: (trajectory_id, action_string), Value: Future object containing the result
+pre_execution_cache: Dict[Tuple[str, str], Future] = {}
+
+# In-memory experience pool
+# In a real application, this would be a vector database
+experience_pool = {
+    "find information about elon musk": "search_tool(query='Elon Musk news')",
+    "what is the weather in London": "weather_tool(city='London')",
+}
+experience_pool_embeddings = {}
+embedding_model = None
+
+def get_embedding_model():
+    global embedding_model
+    if embedding_model is None:
+        try:
+            embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
+            # Pre-compute embeddings for the experience pool
+            queries = list(experience_pool.keys())
+            embeddings = embedding_model.encode(queries)
+            for query, embedding in zip(queries, embeddings):
+                experience_pool_embeddings[query] = embedding
+        except Exception as e:
+            logger.error(f"Failed to load SentenceTransformer model: {e}")
+            embedding_model = "failed"
+    return embedding_model
+
+def find_similar_request(query_embedding):
+    """Finds the most similar request in the experience pool."""
+    if not experience_pool_embeddings:
+        return None, float('inf')
+
+    # Using cosine similarity
+    from sklearn.metrics.pairwise import cosine_similarity
+    
+    best_match = None
+    max_similarity = -1
+
+    for key, stored_embedding in experience_pool_embeddings.items():
+        similarity = cosine_similarity([query_embedding], [stored_embedding])[0][0]
+        if similarity > max_similarity:
+            max_similarity = similarity
+            best_match = key
+            
+    # You might want a threshold for similarity
+    if max_similarity > 0.8: # Example threshold
+        return best_match, max_similarity
+    return None, max_similarity
+
+
+class ProactiveCallRequest(BaseModel):
+    trajectory_id: str
+    user_query: str
+
+# =================================================================
+
+
+import re
 
 from .utils import hash_requests
 from .tools import get_tool_cls, ALL_TOOLS, set_use_tqdm
@@ -107,6 +171,7 @@ class AsyncToolManager:
         self.use_tqdm = use_tqdm
         self.done_if_invalid = done_if_invalid
         self.config = config
+        self.proactive_tasks = {} # To keep track of proactive tasks
         
         set_use_tqdm(use_tqdm)
         self._initialize_tools(tool_types)
@@ -256,13 +321,73 @@ class AsyncToolManager:
         start_time = time.time()
         num_actions = len(actions)
         
+        # ==================== Proactive Caching (New) ====================
+        # Check cache before doing anything else
+        # This is a simplified check. A more robust implementation would handle
+        # batch requests where some actions are cached and others are not.
+        
+        cached_results = {}
+        actions_to_process_indices = []
+
+        for i, (traj_id, action) in enumerate(zip(trajectory_ids, actions)):
+            cache_key = (traj_id, action)
+            if cache_key in pre_execution_cache:
+                logger.info(f"Cache hit for trajectory {traj_id}, action: {action}")
+                cached_results[i] = pre_execution_cache.pop(cache_key) # Use and remove
+            else:
+                actions_to_process_indices.append(i)
+        
+        if not actions_to_process_indices:
+            # All actions were cached
+            observations = [None] * num_actions
+            dones = [False] * num_actions
+            valids = [True] * num_actions
+            for i, future in cached_results.items():
+                try:
+                    # This assumes the future result is (obs, done, valid)
+                    obs, done, valid = future.result(timeout=0.1) 
+                    observations[i] = obs
+                    dones[i] = done
+                    valids[i] = valid
+                except Exception as e:
+                    logger.error(f"Failed to get result from cached future: {e}")
+                    observations[i] = {"error": "Failed to retrieve pre-executed result"}
+                    dones[i] = True
+                    valids[i] = False
+            return observations, dones, valids
+
+        # Filter down to only actions that need processing
+        original_indices = actions_to_process_indices
+        trajectory_ids = [trajectory_ids[i] for i in original_indices]
+        actions = [actions[i] for i in original_indices]
+        extra_fields = [extra_fields[i] for i in original_indices]
+        # =================================================================
+
         # Identify tools for all actions
         tool_types = await self.identify_tool_types_batch(actions, extra_fields)
         
         # Initialize results
-        observations = [None] * num_actions
-        dones = [False] * num_actions
-        valids = [False] * num_actions
+        final_observations = [None] * num_actions
+        final_dones = [False] * num_actions
+        final_valids = [True] * num_actions
+
+        # Populate with cached results first
+        for i, future in cached_results.items():
+            try:
+                obs, done, valid = future.result(timeout=0.1)
+                final_observations[i] = obs
+                final_dones[i] = done
+                final_valids[i] = valid
+            except Exception as e:
+                logger.error(f"Error processing future from cache: {e}")
+                final_observations[i] = {"error": str(e)}
+                final_dones[i] = True
+                final_valids[i] = False
+
+
+        observations = [None] * len(actions)
+        dones = [False] * len(actions)
+        valids = [False] * len(actions)
         
         # Group actions by tool type for efficient batch processing
         tool_groups = self._group_actions_by_tool(tool_types, trajectory_ids, actions, extra_fields)
@@ -281,10 +406,18 @@ class AsyncToolManager:
         # Execute all tool tasks concurrently
         await self._execute_tool_tasks(tasks, observations, dones, valids)
         
+        # ==================== Proactive Caching (New) ====================
+        # Merge processed results back into the final list
+        for i, original_idx in enumerate(original_indices):
+            final_observations[original_idx] = observations[i]
+            final_dones[original_idx] = dones[i]
+            final_valids[original_idx] = valids[i]
+
         processing_time = (time.time() - start_time) * 1000
         logger.debug(f"Processed {num_actions} actions in {processing_time:.1f}ms")
         
-        return observations, dones, valids
+        return final_observations, final_dones, final_valids
+        # =================================================================
     
     def _group_actions_by_tool(
         self, 
@@ -390,6 +523,65 @@ class AsyncToolManager:
                     observations[result_idx] = error_response
                     dones[result_idx] = True
                     valids[result_idx] = False
+
+    # ==================== Proactive Caching (New) ====================
+    def adapt_parameters(self, user_query: str, tool_plan: str) -> Optional[str]:
+        """
+        Placeholder for adapting parameters using a small LLM.
+        For now, we'll use a simple regex-based adaptation for demonstration.
+        """
+        # Example: search_tool(query='...')
+        match = re.match(r"search_tool\(query='(.*)'\)", tool_plan)
+        if match:
+            # Simple adaptation: just use the new user query
+            return f"search_tool(query='{user_query}')"
+        
+        # Add more rules for other tools if needed
+        return None
+
+    def proactive_execute(self, trajectory_id: str, action: str):
+        """
+        Executes a tool call proactively and stores the result future in a cache.
+        """
+        cache_key = (trajectory_id, action)
+        if cache_key in pre_execution_cache or cache_key in self.proactive_tasks:
+            logger.info(f"Proactive call for {cache_key} already in progress.")
+            return
+
+        future = Future()
+        pre_execution_cache[cache_key] = future
+
+        async def run_and_set_future():
+            try:
+                logger.info(f"Starting proactive execution for {cache_key}")
+                # This needs to simulate what process_actions does for a single action
+                tool_type = self._identify_tool_for_action(action, {})
+                if tool_type:
+                    tool = self.tools[tool_type]
+                    # This assumes get_observations can be called for a single item
+                    # It might need adjustment based on the tool's implementation
+                    # Passing dummy extra_fields for now.
+                    
+                    # Assuming a synchronous `get_observations` for simplicity here.
+                    # A full implementation would handle async tool methods too.
+                    loop = asyncio.get_running_loop()
+                    obs, done, valid = await loop.run_in_executor(
+                        self.thread_pool,
+                        lambda: tool.get_observations([trajectory_id], [action], [{}])
+                    )
+                    
+                    # Result from tool is a list, get the first element
+                    future.set_result((obs[0], done[0], valid[0]))
+                    logger.info(f"Proactive execution for {cache_key} completed.")
+                else:
+                    raise ValueError("Could not identify tool for proactive action")
+            except Exception as e:
+                logger.error(f"Proactive execution for {cache_key} failed: {e}")
+                future.set_exception(e)
+            finally:
+                # Clean up the task from the tracking dict
+                self.proactive_tasks.pop(cache_key, None)
+    # =================================================================
     
     def cleanup(self):
         """Clean up resources"""
@@ -423,6 +615,7 @@ class AsyncToolServer:
         
         # Request deduplication (if enabled)
         self.processing_cache = weakref.WeakValueDictionary() if config.enable_hashing else {}
+        self.proactive_tasks = {} # To keep track of proactive tasks
         
         # Create app with lifespan management
         self.app = FastAPI(
@@ -443,6 +636,13 @@ class AsyncToolServer:
         yield
         logger.info("Server shutting down...")
         self.tool_manager.cleanup()
+        logger.info("Server shutting down...")
+        # ==================== Proactive Caching (New) ====================
+        # Clear any outstanding tasks
+        for task in getattr(self.tool_manager, 'proactive_tasks', {}).values():
+            task.cancel()
+        logger.info("Cancelled outstanding proactive tasks.")
+        # =================================================================
     
     def _setup_middleware(self):
         """Setup middleware for monitoring and performance"""
@@ -518,7 +718,48 @@ class AsyncToolServer:
             except Exception as e:
                 logger.error(f"Request processing failed: {e}", exc_info=True)
                 raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
-        
+
+        # ==================== Proactive Caching (New) ====================
+        @self.app.post("/start_proactive_call")
+        async def start_proactive_call(request: ProactiveCallRequest):
+            """
+            New endpoint to handle proactive tool calls based on user query.
+            """
+            trajectory_id = request.trajectory_id
+            user_query = request.user_query
+            logger.info(f"Received proactive call request for trajectory {trajectory_id}")
+            
+            model = get_embedding_model()
+            if model == "failed":
+                return JSONResponse(content={"status": "embedding_model_failed"}, status_code=500)
+
+            try:
+                query_embedding = model.encode([user_query])[0]
+                similar_request, similarity = find_similar_request(query_embedding)
+
+                if similar_request:
+                    logger.info(f"Found similar request '{similar_request}' with similarity {similarity:.4f}")
+                    
+                    tool_plan = experience_pool[similar_request]
+                    
+                    # Placeholder for parameter adaptation
+                    adapted_action = self.tool_manager.adapt_parameters(user_query, tool_plan)
+                    
+                    if adapted_action:
+                        logger.info(f"Adapted action for proactive execution: {adapted_action}")
+                        
+                        # Asynchronously execute the tool call
+                        self.tool_manager.proactive_execute(trajectory_id, adapted_action)
+                        
+                        return {"status": "proactive_call_started", "action": adapted_action}
+
+                return {"status": "no_similar_request_found"}
+
+            except Exception as e:
+                logger.error(f"Error in proactive call for trajectory {trajectory_id}: {e}", exc_info=True)
+                raise HTTPException(status_code=500, detail="Proactive call failed")
+        # =================================================================
+
         @self.app.get("/health", response_model=HealthResponse)
         async def health_check():
             """Comprehensive health check endpoint"""
@@ -550,6 +791,7 @@ class AsyncToolServer:
                     "max_concurrent": self.config.max_concurrent_requests,
                     "timeout": self.config.request_timeout,
                     "hashing_enabled": self.config.enable_hashing,
+                    "proactive_calls_active": len(getattr(self.tool_manager, 'proactive_tasks', {})),
                 }
             }
     
@@ -577,6 +819,11 @@ class AsyncToolServer:
         logger.info(f"   Timeout: {self.config.request_timeout}s")
         logger.info(f"   Tools: {list(self.tool_manager.tools.keys())}")
         
+        # ==================== Proactive Caching (New) ====================
+        logger.info("Initializing embedding model for proactive caching...")
+        get_embedding_model()
+        # =================================================================
+
         uvicorn.run(
             self.app,
             host=self.config.host,

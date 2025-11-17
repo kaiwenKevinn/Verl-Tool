@@ -117,7 +117,8 @@ class AgentLoopMetrics(BaseModel):
     """Agent loop performance metrics."""
 
     generate_sequences: float = 0.0
-    tool_calls: float = 0.0
+    interact_with_tool_server: float = 0.0
+    tool_calls_turns: float = 0.0
     num_turns: float = 0.0
     valid_action: float = 0.0
     per_action_length: float = 0.0
@@ -891,20 +892,27 @@ class AgentLoopManager:
     def _performance_metrics(self, metrics: list[list[dict[str, str]]], output: DataProto) -> dict[str, float]:
         timing = {}
         t_generate_sequences = np.array([metric["generate_sequences"] for chunk in metrics for metric in chunk])
-        t_tool_calls = np.array([metric["tool_calls"] for chunk in metrics for metric in chunk])
+        t_interact_with_tool_server = np.array(
+            [metric.get("interact_with_tool_server", 0.0) for chunk in metrics for metric in chunk]
+        )
+        t_tool_calls_turns = np.array([metric["tool_calls_turns"] for chunk in metrics for metric in chunk])
         timing["agent_loop/generate_sequences/min"] = t_generate_sequences.min()
         timing["agent_loop/generate_sequences/max"] = t_generate_sequences.max()
         timing["agent_loop/generate_sequences/mean"] = t_generate_sequences.mean()
-        timing["agent_loop/tool_calls/min"] = t_tool_calls.min()
-        timing["agent_loop/tool_calls/max"] = t_tool_calls.max()
-        timing["agent_loop/tool_calls/mean"] = t_tool_calls.mean()
+        timing["agent_loop/interact_with_tool_server/min"] = t_interact_with_tool_server.min()
+        timing["agent_loop/interact_with_tool_server/max"] = t_interact_with_tool_server.max()
+        timing["agent_loop/interact_with_tool_server/mean"] = t_interact_with_tool_server.mean()
+        timing["agent_loop/tool_calls_turns/min"] = t_tool_calls_turns.min()
+        timing["agent_loop/tool_calls_turns/max"] = t_tool_calls_turns.max()
+        timing["agent_loop/tool_calls_turns/mean"] = t_tool_calls_turns.mean()
 
         # batch sequence generation is bounded by the slowest sample
-        slowest = np.argmax(t_generate_sequences + t_tool_calls)
+        slowest = np.argmax(t_generate_sequences + t_interact_with_tool_server)
         attention_mask = output.batch["attention_mask"][slowest]
         prompt_length = output.batch["prompts"].shape[1]
         timing["agent_loop/slowest/generate_sequences"] = t_generate_sequences[slowest]
-        timing["agent_loop/slowest/tool_calls"] = t_tool_calls[slowest]
+        timing["agent_loop/slowest/interact_with_tool_server"] = t_interact_with_tool_server[slowest]
+        timing["agent_loop/slowest/tool_calls_turns"] = t_tool_calls_turns[slowest]
         timing["agent_loop/slowest/prompt_length"] = attention_mask[:prompt_length].sum().item()
         timing["agent_loop/slowest/response_length"] = attention_mask[prompt_length:].sum().item()
 

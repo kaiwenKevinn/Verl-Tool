@@ -30,6 +30,17 @@ from pydantic import BaseModel
 from .agent_loop import AgentLoopBase, register, AgentLoopOutput
 from .vision_utils import decode_image_url, encode_image, encode_image_url
 
+# ==================== Proactive Caching (New) ====================
+import asyncio
+from concurrent.futures import Future
+
+# In-memory cache for pre-executed tool call results
+# Key: (trajectory_id, action_string), Value: Future object containing the result
+pre_execution_cache: Dict[Tuple[str, str], Future] = {}
+proactive_call_tasks: Dict[Tuple[str, str], asyncio.Task] = {}
+logger = logging.getLogger(__file__)
+# =================================================================
+
 logger = logging.getLogger(__file__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
 
@@ -223,10 +234,39 @@ class VerlToolAgentLoop(AgentLoopBase):
         if extra_fields is not None:
             batch_data['extra_fields'] = [extra_fields]
         
-        response = await self.send_batch_requests_async(batch_data)
-        obs = response['observations'][0]
-        done = int(response['dones'][0])
-        is_valid_action = int(response['valids'][0])
+        # Check pre-execution cache first (New)
+        cache_key = (traj_id, action)
+        if cache_key in pre_execution_cache:
+            logger.info(f"Cache hit for trajectory {traj_id}, action: {action}")
+            try:
+                # Wait for the future to complete
+                future_result = pre_execution_cache[cache_key]
+                
+                # Assuming the future's result is the 'response' dict
+                # you would get from an actual tool call.
+                # The result might be set by a different thread/task.
+                response = await asyncio.wait_for(asyncio.wrap_future(future_result), timeout=self.agent_config.tool_call_time_out or 10.0)
+
+                obs = response['observations'][0]
+                done = int(response['dones'][0])
+                is_valid_action = int(response['valids'][0])
+                del pre_execution_cache[cache_key] # Clean up cache
+                if cache_key in proactive_call_tasks:
+                    del proactive_call_tasks[cache_key]
+            except asyncio.TimeoutError:
+                logger.warning(f"Cache hit for {cache_key} but future did not complete in time.")
+                # Fallback to normal execution
+                return await self._execute_tool_call(batch_data, traj_id, action, do_action, is_last_step)
+            except Exception as e:
+                logger.error(f"Error retrieving from cache for {cache_key}: {e}")
+                # Fallback to normal execution
+                return await self._execute_tool_call(batch_data, traj_id, action, do_action, is_last_step)
+        else:
+            logger.info(f"Cache miss for trajectory {traj_id}, action: {action}. Executing tool call.")
+            response = await self.send_batch_requests_async(batch_data)
+            obs = response['observations'][0]
+            done = int(response['dones'][0])
+            is_valid_action = int(response['valids'][0])
         
         # postprocess next_obs. For now we support two types of observations:
         # 1. string observations, which will be the most common case
@@ -263,6 +303,38 @@ class VerlToolAgentLoop(AgentLoopBase):
         return tool_interact_info
         
 
+    async def _execute_tool_call(self, batch_data, traj_id, action, do_action, is_last_step):
+        """Helper to execute the actual tool call logic."""
+        response = await self.send_batch_requests_async(batch_data)
+        obs = response['observations'][0]
+        done = int(response['dones'][0])
+        is_valid_action = int(response['valids'][0])
+        # This part needs to be consistent with the logic in interact_with_tool_server
+        # to construct the tool_interact_info dict correctly.
+        # For simplicity, returning raw results here.
+        # You would reconstruct tool_interact_info as done in the main function.
+        tool_interact_info = {}
+        if isinstance(obs, str):
+            obs_text = obs
+            reward = None
+        elif isinstance(obs, dict):
+            obs_text = obs.get('obs', '')
+            reward = obs.get('reward', None)
+        else:
+            obs_text = ""
+            reward = None
+
+        tool_interact_info['obs'] = obs_text
+        tool_interact_info['reward'] = reward
+        tool_interact_info['trajectory_id'] = traj_id
+        tool_interact_info['action'] = action
+        tool_interact_info['is_last_step'] = is_last_step
+        tool_interact_info['done'] = done
+        tool_interact_info['valid_action'] = is_valid_action
+        tool_interact_info['finish'] = not do_action
+        tool_interact_info['invalid_reason'] = obs.get('invalid_reason') if isinstance(obs, dict) else None
+        return tool_interact_info
+        
     async def close_traj_tool_threads(
         self,
         request_id: str,
@@ -291,6 +363,13 @@ class VerlToolAgentLoop(AgentLoopBase):
         metrics = {}
         request_id = kwargs.get("traj_ids", uuid4().hex)
         
+        # ==================== Proactive Caching (New) ====================
+        raw_prompt_text = self.tokenizer.decode(prompt_ids, skip_special_tokens=True)
+        
+        # Fire-and-forget call to the tool server to start proactive call
+        asyncio.create_task(self.start_proactive_call(request_id, raw_prompt_text))
+        # =================================================================
+        
         stats_dict = {
             "num_turns": 0,
             "valid_action": 0,
@@ -303,7 +382,6 @@ class VerlToolAgentLoop(AgentLoopBase):
         }
         
         if image_data:
-            raw_prompt_text = self.tokenizer.decode(prompt_ids, skip_special_tokens=False)
             model_inputs = self.processor(text=[raw_prompt_text], images=image_data, return_tensors="pt")
             prompt_ids = model_inputs["input_ids"].squeeze(0).tolist()
             
@@ -453,7 +531,7 @@ class VerlToolAgentLoop(AgentLoopBase):
             
         metrics.update({
             "num_turns": stats_dict["num_turns"],
-            "tool_calls": len(stats_dict["tool_interact_info"]),
+            "tool_calls_turns": len(stats_dict["tool_interact_info"]),
             "valid_action": stats_dict["valid_action"],
             "per_action_length": np.mean(stats_dict["action_lengths"]) if len(stats_dict["action_lengths"]) > 0 else 0,
             "per_obs_length": np.mean(stats_dict["obs_lengths"]) if len(stats_dict["obs_lengths"]) > 0 else 0,
@@ -476,3 +554,56 @@ class VerlToolAgentLoop(AgentLoopBase):
             extra_fields={"tool_interact_info": stats_dict.get("tool_interact_info", [])},
         )
         return output
+
+    async def start_proactive_call(self, trajectory_id: str, user_query: str):
+        """
+        Sends the initial user query to the tool server to trigger a proactive tool call.
+        """
+        try:
+            # This requires a new endpoint on the tool server, e.g., /start_trajectory
+            # We are re-using the existing tool_server_url and assuming it can route this.
+            # A more robust solution might use a different URL or a specific header.
+            
+            # The new endpoint /start_proactive_call needs to be implemented in serve.py
+            proactive_endpoint = self.agent_config.tool_server_url.replace("/get_observation", "/start_proactive_call")
+
+            payload = {
+                "trajectory_id": trajectory_id,
+                "user_query": user_query,
+            }
+
+            async with aiohttp.ClientSession() as session:
+                async with session.post(proactive_endpoint, json=payload) as resp:
+                    if resp.status == 200:
+                        response_data = await resp.json()
+                        # Proactively populate the cache
+                        action = response_data.get("action")
+                        if action:
+                            cache_key = (trajectory_id, action)
+                            if cache_key not in pre_execution_cache:
+                                future = Future()
+                                pre_execution_cache[cache_key] = future
+                                
+                                async def run_and_set_future():
+                                    try:
+                                        batch_data = {
+                                            "trajectory_ids": [trajectory_id],
+                                            "actions": [action],
+                                            "finish": [False],
+                                            "is_last_step": [False],
+                                        }
+                                        result = await self.send_batch_requests_async(batch_data)
+                                        future.set_result(result)
+                                    except Exception as e:
+                                        future.set_exception(e)
+
+                                task = asyncio.create_task(run_and_set_future())
+                                proactive_call_tasks[cache_key] = task
+
+                        logger.info(f"Proactive call for {trajectory_id} initiated. Action: {response_data.get('action')}")
+                    else:
+                        error_text = await resp.text()
+                        logger.error(f"Failed to initiate proactive call for {trajectory_id}. Status: {resp.status}. Response: {error_text}")
+
+        except Exception as e:
+            logger.error(f"Exception during proactive call for {trajectory_id}: {e}")
