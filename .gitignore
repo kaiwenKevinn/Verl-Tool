@@ -317,3 +317,5 @@ verl_step_records/
 /*.jsonl
 **/env.local.sh
 /ray-logs
+/models
+/sft_models
